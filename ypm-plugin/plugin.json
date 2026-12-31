@@ -3,7 +3,7 @@
   "name": "Plasma Lyrics Bridge",
   "version": "1.0.0",
   "description": "Export current playback state and lyrics to local JSON files for the KDE Plasma lyrics widget.",
-  "author": "org.kde.plasma.yesplaymusic-lyrics",
+  "author": "ShoreNinth",
   "repository": "https://github.com/zsiothsu/org.kde.plasma.yesplaymusic-lyrics",
   "minAppVersion": "3.1.0",
   "main": "index.js",
