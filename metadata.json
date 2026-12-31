@@ -1,9 +1,11 @@
 {
+	"KPackageStructure": "Plasma/Applet",
 	"KPlugin": {
 		"Id": "org.kde.plasma.yesplaymusic-lyrics",
 		"Name": "yesplaymusic-lyric",
 		"Description": "Display YesPlayMusic lyrics on the plasma panel",
-		"Version": "0.2.1",
+		"Category": "Multimedia",
+		"Version": "0.3.0",
 		"Icon": "applications-multimedia",
 		"Authors": [
 			{
@@ -12,10 +14,7 @@
 			}
 		],
 		"License": "MIT",
-		"Website": "",
-		"ServiceTypes": [
-			"Plasma/Applet"
-		]
+		"Website": ""
 	},
 	"X-Plasma-API-Minimum-Version": "6.0"
 }

@@ -1,7 +1,10 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtCore
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasma5support as Plasma5Support
 import org.kde.plasma.plasmoid
 
 import "lyrics.js" as Json_lyrics
@@ -12,80 +15,113 @@ PlasmoidItem {
     /*****************************************************************************
      *                             configurations                                *
      *****************************************************************************/
-    readonly property int config_flush_time: Plasmoid.configuration.flush_time
+    readonly property int config_flush_time: Math.max(10, Plasmoid.configuration.flush_time)
     readonly property int config_time_offset: Plasmoid.configuration.time_offset
-    readonly property string config_text_color: Plasmoid.configuration.text_color
+    readonly property string config_text_color: Plasmoid.configuration.text_color || "white"
     readonly property string config_text_font: Plasmoid.configuration.text_font
+    readonly property font resolvedFont: config_text_font ? config_text_font : Kirigami.Theme.defaultFont
     readonly property string cfg_first_language: Plasmoid.configuration.first_language
     readonly property string cfg_second_language: Plasmoid.configuration.second_language
     readonly property string cfg_second_language_wrapping: Plasmoid.configuration.second_language_wrapping
     readonly property string cfg_text_align: Plasmoid.configuration.text_align
-
+    readonly property int resolvedAlignment: cfg_text_align === "Center" ? Text.AlignHCenter :
+            cfg_text_align === "Right" ? Text.AlignRight :
+            Text.AlignLeft
+    readonly property string cfg_api_mode: Plasmoid.configuration.api_mode || "v3"
+    readonly property string cfg_data_dir: Plasmoid.configuration.data_dir
 
     /*****************************************************************************
      *                               main layout                                 *
      *****************************************************************************/
+    Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     compactRepresentation: fullRepresentation
-    preferredRepresentation: Plasmoid.fullRepresentation
+    preferredRepresentation: fullRepresentation
     fullRepresentation: Item {
-        /**
-         * main layout properties
-         */
-        Layout.preferredWidth: lyric_line.implicitWidth > lyric_second_line.implicitWidth ? lyric_line.implicitWidth : lyric_second_line.implicitWidth
-        Layout.preferredHeight: lyric_line.implicitHeight > lyric_second_line.implicitHeight ? lyric_line.implicitHeight : lyric_second_line.implicitHeight
-        Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
+        id: container
 
-        /**
-         * global variables
-         */
-        property string lyric_original_cache: ''
-        property string lyric_translated_cache: ''
-        property string lyric_romaji_cache: ''
-        property real id_original_cache: 0
-        property real id_translated_cache: 0
-        property real id_romaji_cache: 0
-        property bool valid_original_cache: false
-        property bool valid_translated_cache: false
-        property bool valid_romaji_cache: false
-        property bool tanslate_no_need: false
-        property bool romaji_no_need: false
-        property int timeout_count: 0
-        property int intro: -1
+        Layout.preferredWidth: Math.max(lyric_line.implicitWidth, lyric_second_line.visible ? lyric_second_line.implicitWidth : 0)
+        Layout.preferredHeight: lyric_second_line.visible
+            ? (lyric_line.implicitHeight + lyric_second_line.implicitHeight + contentLayout.spacing)
+            : lyric_line.implicitHeight
+
+        readonly property bool isLegacyMode: root.cfg_api_mode === "legacy"
+        readonly property string bridgePluginId: "plasma.lyrics-bridge"
+        readonly property int stateStaleMs: 90000
+        readonly property int durationGraceMs: 15000
+        readonly property string introSentinel: "__INTRO__"
+
+        property var currentState: null
+        property string currentTrackKey: ""
+        property string activeBridgeDir: ""
+        property bool bridgePidAlive: true
+        property int observedDeadPid: -1
+        property double observedDeadFreshAt: -1
+        property bool pidCheckUnsupported: false
+        property string lyricsLoadedKey: ""
+        property string lyricsLoadedRevision: ""
+        property string pendingLyricsTrackKey: ""
+        property bool lyricsLoading: false
         property bool puremusic: false
+        property var originalLines: []
+        property var translatedLines: []
+        property var romajiLines: []
+        property int readFailCount: 0
+        property bool stateRequestInFlight: false
+        property bool lyricsRequestInFlight: false
 
-        /**
-         * \name        contentLayout
-         * \type        ColumnLayout
-         * \brief       lyric pannel
-         */
+        onVisibleChanged: {
+            if (visible) {
+                if (isLegacyMode) {
+                    pollLegacyPlayer();
+                } else {
+                    pollV3State();
+                }
+            }
+        }
+
+        Connections {
+            target: root
+            function onCfg_data_dirChanged() {
+                if (!container.isLegacyMode) {
+                    container.resetAll();
+                    container.pollV3State();
+                }
+            }
+            function onCfg_api_modeChanged() {
+                container.resetAll();
+                if (container.isLegacyMode) {
+                    container.pollLegacyPlayer();
+                } else {
+                    container.pollV3State();
+                }
+            }
+        }
+
         ColumnLayout {
             id: contentLayout
             anchors.fill: parent
             spacing: 5
+
             Label {
+                id: lyric_line
                 Layout.fillWidth: true
-                id: lyric_line;
-                text: root.lyric_line_text
-                color: config_text_color
-                horizontalAlignment: cfg_text_align === "Left" ? Text.AlignLeft :
-                        cfg_text_align === "Right" ? Text.AlignRight :
-                        Text.AlignHCenter
+                text: ""
+                color: root.config_text_color
+                horizontalAlignment: root.resolvedAlignment
                 verticalAlignment: Text.AlignVCenter
-                font: config_text_font || theme.defaultFont
+                font: root.resolvedFont
             }
+
             Label {
-                Layout.fillWidth: true
                 id: lyric_second_line
-                visible: plasmoid.configuration.second_language_wrapping !== "disable"
+                Layout.fillWidth: true
+                visible: root.cfg_second_language_wrapping !== "disable" && text !== ""
                 opacity: visible ? 1 : 0
-                text: root.lyric_second_line_text
-                color: config_text_color
-                horizontalAlignment: cfg_text_align === "Center" ? Text.AlignHCenter :
-                        cfg_text_align === "Right" ? Text.AlignRight :
-                        Text.AlignLeft
+                text: ""
+                color: root.config_text_color
+                horizontalAlignment: root.resolvedAlignment
                 verticalAlignment: Text.AlignVCenter
-                font: config_text_font || theme.defaultFont
-                //切换双语过渡动画效果
+                font: root.resolvedFont
                 Behavior on opacity {
                     NumberAnimation {
                         duration: 250
@@ -94,429 +130,682 @@ PlasmoidItem {
             }
         }
 
-        /**
-         * \name        timer
-         * \type        Timer
-         * \brief       get lyric per `config_flush_time`
-         */
+        // Read local bridge JSON files via Plasma5Support executable DataSource,
+        // because Qt 6 disables XMLHttpRequest GET on file:// URLs by default.
+        Plasma5Support.DataSource {
+            id: stateExecSource
+            engine: "executable"
+            connectedSources: []
+            onNewData: function (sourceName, data) {
+                disconnectSource(sourceName);
+                container.stateRequestInFlight = false;
+                if (container.isLegacyMode) return;
+
+                const exitCode = data["exit code"];
+                const stdout = data["stdout"] || "";
+                if (exitCode !== 0 || !stdout) {
+                    container.handleV3StateReadError();
+                    return;
+                }
+
+                const nlIdx = stdout.indexOf("\n");
+                if (nlIdx === -1) {
+                    container.handleV3StateReadError();
+                    return;
+                }
+
+                const header = stdout.substring(0, nlIdx);
+                const tabIdx = header.lastIndexOf("\t");
+                const dir = (tabIdx !== -1 ? header.substring(0, tabIdx) : header).trim();
+                const pidAliveFlag = tabIdx !== -1 ? (header.substring(tabIdx + 1).trim() === "1") : true;
+                const jsonText = stdout.substring(nlIdx + 1);
+                if (dir) {
+                    container.activeBridgeDir = dir;
+                }
+                container.bridgePidAlive = pidAliveFlag;
+                container.handleV3StatePayload(jsonText);
+            }
+        }
+
+        Plasma5Support.DataSource {
+            id: lyricsExecSource
+            engine: "executable"
+            connectedSources: []
+            onNewData: function (sourceName, data) {
+                disconnectSource(sourceName);
+                container.lyricsRequestInFlight = false;
+                if (container.isLegacyMode) return;
+
+                const exitCode = data["exit code"];
+                const stdout = data["stdout"] || "";
+                if (exitCode !== 0 || !stdout) {
+                    return;
+                }
+                container.handleV3LyricsPayload(stdout, container.pendingLyricsTrackKey);
+            }
+        }
+
+        // v3 mode: poll bridge state.json at a low frequency (no heavy I/O).
         Timer {
-            id: timer
-            interval: config_flush_time; running: true; repeat: true
-            onTriggered: get_lyric();
+            id: statePollTimer
+            interval: 500
+            running: !container.isLegacyMode
+            repeat: true
+            triggeredOnStart: true
+            onTriggered: container.pollV3State()
         }
 
+        // v3 mode: render lyrics in memory using estimated playback progress.
+        Timer {
+            id: renderTimer
+            interval: root.config_flush_time
+            running: !container.isLegacyMode
+            repeat: true
+            onTriggered: container.renderLyrics()
+        }
 
-        /**
-         * \name        get_lyric
-         * \brief       get lyric from yesplaymusic api. reset status if timeout
-         */
-        function get_lyric() {
-            var xhr = new XMLHttpRequest();
-            xhr.open('GET', 'http://127.0.0.1:27232/player', false);
+        // Legacy mode: poll local HTTP API http://127.0.0.1:27232/player.
+        Timer {
+            id: legacyPollTimer
+            interval: root.config_flush_time
+            running: container.isLegacyMode
+            repeat: true
+            triggeredOnStart: true
+            onTriggered: container.pollLegacyPlayer()
+        }
+
+        function urlToLocalPath(u) {
+            let s = String(u || "");
+            if (s.indexOf("file://") === 0) {
+                s = s.substring(7);
+                try {
+                    s = decodeURIComponent(s);
+                } catch (e) {}
+            }
+            return s.replace(/\/+$/, "");
+        }
+
+        function shellQuote(s) {
+            return "'" + String(s).replace(/'/g, "'\\''") + "'";
+        }
+
+        function getCandidateBridgeDirs() {
+            let custom = (root.cfg_data_dir || "").trim();
+            if (custom.length > 0) {
+                if (custom.indexOf("~/") === 0) {
+                    const homePath = urlToLocalPath(StandardPaths.writableLocation(StandardPaths.HomeLocation));
+                    custom = homePath + custom.substring(1);
+                } else {
+                    custom = urlToLocalPath(custom);
+                }
+                return [custom];
+            }
+            const configHome = urlToLocalPath(StandardPaths.writableLocation(StandardPaths.GenericConfigLocation));
+            const dataHome = urlToLocalPath(StandardPaths.writableLocation(StandardPaths.GenericDataLocation));
+            return [
+                configHome + "/YesPlayMusic-go/plugin-data/" + bridgePluginId + "/files",
+                dataHome + "/YesPlayMusic/plugin-data/" + bridgePluginId + "/files"
+            ];
+        }
+
+        function buildStateReadCommand() {
+            const dirs = getCandidateBridgeDirs();
+            let selectDirCmd = "";
+            if (dirs.length === 1) {
+                const qd = shellQuote(dirs[0]);
+                selectDirCmd = "d=" + qd + "; [ -f \"$d/state.json\" ] || exit 1; ";
+            } else {
+                const qd1 = shellQuote(dirs[0]);
+                const qd2 = shellQuote(dirs[1]);
+                selectDirCmd = "d1=" + qd1 + "; d2=" + qd2 + "; f1=\"$d1/state.json\"; f2=\"$d2/state.json\"; "
+                    + "if [ -f \"$f1\" ] && [ -f \"$f2\" ]; then "
+                    + "if [ \"$f2\" -nt \"$f1\" ]; then d=\"$d2\"; else d=\"$d1\"; fi; "
+                    + "elif [ -f \"$f1\" ]; then d=\"$d1\"; "
+                    + "elif [ -f \"$f2\" ]; then d=\"$d2\"; "
+                    + "else exit 1; fi; ";
+            }
+            return selectDirCmd
+                + "s=$(cat \"$d/state.json\") || exit 1; "
+                + "case \"$s\" in *'\"pid\":'*) p=${s##*'\"pid\":'}; p=${p#\"${p%%[! ]*}\"}; p=${p%%[!0-9]*};; *) p=\"\";; esac; "
+                + "if [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null; then alive=1; else alive=0; fi; "
+                + "printf '%s\\t%s\\n%s\\n' \"$d\" \"$alive\" \"$s\"";
+        }
+
+        function getTrackKey(track) {
+            if (!track) return "";
+            const source = track.source ? String(track.source) : "";
+            const id = (track.id !== undefined && track.id !== null) ? String(track.id) : "";
+            const name = track.name ? String(track.name) : "";
+            return source + ":" + id + ":" + name;
+        }
+
+        function formatArtists(track) {
+            if (!track || !track.artists || !track.artists.length) return "";
+            const names = [];
+            for (let i = 0; i < track.artists.length; i++) {
+                if (track.artists[i] && track.artists[i].name) {
+                    names.push(track.artists[i].name);
+                }
+            }
+            return names.join("/");
+        }
+
+        function setDisplay(firstText, secondText) {
+            if (lyric_line.text !== firstText) {
+                lyric_line.text = firstText;
+            }
+            if (lyric_second_line.text !== secondText) {
+                lyric_second_line.text = secondText;
+            }
+        }
+
+        function clearLyricsCache() {
+            lyricsLoadedKey = "";
+            lyricsLoadedRevision = "";
+            lyricsLoading = false;
+            puremusic = false;
+            originalLines = [];
+            translatedLines = [];
+            romajiLines = [];
+        }
+
+        function resetAll() {
+            currentState = null;
+            currentTrackKey = "";
+            activeBridgeDir = "";
+            bridgePidAlive = true;
+            observedDeadPid = -1;
+            observedDeadFreshAt = -1;
+            pidCheckUnsupported = false;
+            pendingLyricsTrackKey = "";
+            readFailCount = 0;
+            stateRequestInFlight = false;
+            lyricsRequestInFlight = false;
+            clearLyricsCache();
+            setDisplay("", "");
+        }
+
+        function readTextResource(url, acceptZeroStatus, onSuccess, onError) {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", url, true);
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState !== XMLHttpRequest.DONE) return;
+                const okStatus = (xhr.status === 200) || (acceptZeroStatus && xhr.status === 0);
+                if (okStatus && xhr.responseText) {
+                    onSuccess(xhr.responseText);
+                } else {
+                    onError();
+                }
+            };
             xhr.send(null);
-            if (200 == xhr.status) {
-                var tracker = get_id_progress(xhr.responseText);
+        }
 
-                if (tracker.id == -1) return
+        /*************************************************************************
+         *                      v3.1+ Plugin Bridge Mode                         *
+         *************************************************************************/
+        function pollV3State() {
+            if (isLegacyMode || stateRequestInFlight) return;
+            stateRequestInFlight = true;
+            stateExecSource.connectSource(buildStateReadCommand());
+        }
 
-                timeout_count = 0
-                select_lyric(tracker);
-            } else {
-                if (timeout_count < 5) {
-                    timeout_count++
-                }
-                if (timeout_count >= 5) {
-                    lyric_line.text = ""
-                    lyric_second_line.text = ""
-                    id_original_cache = 0
-                    id_translated_cache = 0
-                    id_romaji_cache = 0
-                }
+        function handleV3StateReadError() {
+            readFailCount++;
+            if (readFailCount >= 5) {
+                resetAll();
             }
         }
 
-        /**
-         * \name        get_lyric_by_time
-         * \brief       get lyric line by current progress
-         * \return      intro: musical introduction of a song
-         *              "": error
-         *              other: current lyric
-         */
-        function get_lyric_by_time(lyrics, time) {
-            var lyric_obj = new Lyrics(lyrics)
-            var last_time = 0
-            var last_text = ""
-            var flag = false
-            var real_time = time + config_time_offset / 1000
-            var target_line = ""
-            if (real_time < 0 || real_time < lyric_obj.lyrics_all[0].timestamp) {
-                return intro
+        function handleV3StatePayload(text) {
+            let state = null;
+            try {
+                state = JSON.parse(text);
+            } catch (e) {
+                return;
             }
-            for (var i = 0; i < lyric_obj.length; i++) {
-                if ((last_time <= real_time) && (real_time < lyric_obj.lyrics_all[i].timestamp)) {
-                    target_line = last_text
-                    flag = true
-                }
-                last_time = lyric_obj.lyrics_all[i].timestamp
-                last_text = lyric_obj.lyrics_all[i].text
-                if (flag) {
-                    break
+
+            readFailCount = 0;
+            currentState = state;
+
+            const statePid = (typeof state.pid === "number" && state.pid > 0) ? Math.floor(state.pid) : 0;
+            const freshAt = (typeof state.writtenAt === "number")
+                ? state.writtenAt
+                : ((typeof state.updatedAt === "number") ? state.updatedAt : 0);
+
+            if (statePid > 0) {
+                if (bridgePidAlive) {
+                    pidCheckUnsupported = false;
+                    observedDeadPid = -1;
+                    observedDeadFreshAt = -1;
+                } else if (activeBridgeDir.indexOf("/.var/app/") !== -1) {
+                    // Flatpak sandbox uses an isolated PID namespace; fall back to heartbeat staleness.
+                    pidCheckUnsupported = true;
+                } else if (observedDeadPid === statePid && freshAt > observedDeadFreshAt && observedDeadFreshAt > 0) {
+                    // File keeps updating while kill -0 fails -> container/PID namespace mismatch.
+                    pidCheckUnsupported = true;
+                } else if (observedDeadPid !== statePid) {
+                    observedDeadPid = statePid;
+                    observedDeadFreshAt = freshAt;
                 }
             }
-            if (!flag) {
-                return last_text
-            } else {
-                return target_line
+
+            if (!state || !state.track || (statePid > 0 && !bridgePidAlive && !pidCheckUnsupported)) {
+                currentState = null;
+                currentTrackKey = "";
+                clearLyricsCache();
+                setDisplay("", "");
+                return;
+            }
+
+            const trackKey = getTrackKey(state.track);
+            const stateLyricsRev = (typeof state.lyricsRevision === "string") ? state.lyricsRevision : "";
+            if (trackKey !== currentTrackKey) {
+                currentTrackKey = trackKey;
+                clearLyricsCache();
+                fetchV3Lyrics(trackKey);
+            } else if (lyricsLoadedKey !== trackKey || lyricsLoading || (stateLyricsRev !== "" && stateLyricsRev !== lyricsLoadedRevision)) {
+                fetchV3Lyrics(trackKey);
+            }
+
+            renderLyrics();
+        }
+
+        function fetchV3Lyrics(expectedTrackKey) {
+            if (isLegacyMode || lyricsRequestInFlight || !activeBridgeDir) return;
+            lyricsRequestInFlight = true;
+            pendingLyricsTrackKey = expectedTrackKey;
+            const qf = shellQuote(activeBridgeDir + "/lyrics.json");
+            lyricsExecSource.connectSource("[ -f " + qf + " ] && cat " + qf);
+        }
+
+        function handleV3LyricsPayload(text, expectedTrackKey) {
+            let snapshot = null;
+            try {
+                snapshot = JSON.parse(text);
+            } catch (e) {
+                return;
+            }
+            if (!snapshot || !snapshot.track) return;
+
+            const snapKey = getTrackKey(snapshot.track);
+            if (snapKey !== expectedTrackKey || snapKey !== currentTrackKey) {
+                return;
+            }
+
+            lyricsLoading = Boolean(snapshot.loading);
+            const parsed = parseV3LyricsSnapshot(snapshot);
+            puremusic = false;
+            originalLines = parsed.original;
+            translatedLines = parsed.translated;
+            romajiLines = [];
+
+            if (!lyricsLoading) {
+                lyricsLoadedKey = snapKey;
+                lyricsLoadedRevision = (typeof snapshot.lyricsRevision === "string") ? snapshot.lyricsRevision : "";
+            }
+
+            renderLyrics();
+        }
+
+        /*************************************************************************
+         *                      Legacy HTTP API Mode                             *
+         *************************************************************************/
+        function pollLegacyPlayer() {
+            if (!isLegacyMode || stateRequestInFlight) return;
+            stateRequestInFlight = true;
+
+            readTextResource(
+                "http://127.0.0.1:27232/player",
+                false,
+                function (text) {
+                    stateRequestInFlight = false;
+                    if (!isLegacyMode) return;
+
+                    let obj = null;
+                    try {
+                        obj = JSON.parse(text);
+                    } catch (e) {
+                        return;
+                    }
+
+                    if (!obj || !obj.currentTrack || obj.currentTrack.id === undefined || obj.currentTrack.id === null) {
+                        currentTrackKey = "";
+                        currentState = null;
+                        clearLyricsCache();
+                        setDisplay("", "");
+                        return;
+                    }
+
+                    readFailCount = 0;
+
+                    const rawArtists = obj.currentTrack.ar || [];
+                    const artists = [];
+                    for (let i = 0; i < rawArtists.length; i++) {
+                        if (rawArtists[i] && rawArtists[i].name) {
+                            artists.push({ name: rawArtists[i].name });
+                        }
+                    }
+
+                    const track = {
+                        source: "legacy",
+                        id: String(obj.currentTrack.id),
+                        name: obj.currentTrack.name || "",
+                        artists: artists
+                    };
+
+                    const progressSec = (typeof obj.progress === "number") ? obj.progress : 0;
+                    currentState = {
+                        track: track,
+                        playing: false,
+                        position: progressSec * 1000,
+                        duration: 0,
+                        updatedAt: Date.now()
+                    };
+
+                    const trackKey = getTrackKey(track);
+                    if (trackKey !== currentTrackKey) {
+                        currentTrackKey = trackKey;
+                        clearLyricsCache();
+                        fetchLegacyLyrics(track.id, trackKey);
+                    } else if (lyricsLoadedKey !== trackKey) {
+                        fetchLegacyLyrics(track.id, trackKey);
+                    }
+
+                    renderLyrics();
+                },
+                function () {
+                    stateRequestInFlight = false;
+                    if (!isLegacyMode) return;
+                    readFailCount++;
+                    if (readFailCount >= 5) {
+                        resetAll();
+                    }
+                }
+            );
+        }
+
+        function fetchLegacyLyrics(trackId, expectedTrackKey) {
+            if (!isLegacyMode || lyricsRequestInFlight) return;
+            lyricsRequestInFlight = true;
+
+            readTextResource(
+                "http://127.0.0.1:10754/lyric?id=" + encodeURIComponent(trackId),
+                false,
+                function (rawJson) {
+                    lyricsRequestInFlight = false;
+                    if (!isLegacyMode || expectedTrackKey !== currentTrackKey) return;
+
+                    const extracted = extractLegacyLyrics(rawJson);
+                    puremusic = extracted.puremusic;
+                    originalLines = parseLrcText(extracted.original);
+                    translatedLines = parseLrcText(extracted.translated);
+                    romajiLines = parseLrcText(extracted.romaji);
+                    lyricsLoadedKey = expectedTrackKey;
+
+                    renderLyrics();
+                },
+                function () {
+                    lyricsRequestInFlight = false;
+                }
+            );
+        }
+
+        function extractLegacyLyrics(rawJson) {
+            // Try standard JSON.parse first; fall back to manual extraction for malformed responses.
+            try {
+                const parsed = JSON.parse(rawJson);
+                return {
+                    original: (parsed && parsed.lrc && parsed.lrc.lyric) ? String(parsed.lrc.lyric) : "",
+                    translated: (parsed && parsed.tlyric && parsed.tlyric.lyric) ? String(parsed.tlyric.lyric) : "",
+                    romaji: (parsed && parsed.romalrc && parsed.romalrc.lyric) ? String(parsed.romalrc.lyric) : "",
+                    puremusic: Boolean(parsed && parsed.pureMusic)
+                };
+            } catch (e) {
+                const pureMatch = /"pureMusic"\s*:\s*true/.exec(rawJson);
+                return {
+                    original: extractLegacyField(rawJson, "\"lrc\":"),
+                    translated: extractLegacyField(rawJson, "\"tlyric\":"),
+                    romaji: extractLegacyField(rawJson, "\"romalrc\":"),
+                    puremusic: Boolean(pureMatch)
+                };
             }
         }
 
-        /**
-         * \name        select_lyric
-         * \brief       select current lyric line by tracker
-         */
-        function select_lyric(tracker) {
-            /*
-             *  the response of api http://127.0.0.1:10754/lyric?id=
-             * {
-             *      "sgc": false,
-             *      "sfy": false,
-             *      "qfy": false,
-             *      "transUser": {
-             *          "id": 2090794,
-             *          "status": 99,
-             *          "demand": 1,
-             *          "userid": 59957287,
-             *          "nickname": "虎纹鲨鱼子",
-             *          "uptime": 1493869287084
-             *      },
-             *      "lyricUser": {
-             *          "id": 2090785,
-             *          "status": 99,
-             *          "demand": 0,
-             *          "userid": 59957287,
-             *          "nickname": "虎纹鲨鱼子",
-             *          "uptime": 1493869287084
-             *      },
-             *      "lrc": {
-             *          "version": 16,
-             *          "lyric": "[00:19.83]流れる星(ひかり)を\n[00:18.62]\n[00:26.19]ただ 重ねる指を\n"
-             *      },
-             *      "klyric": {
-             *          "version": 0,
-             *          "lyric": ""
-             *      },
-             *      "tlyric": {
-             *          "version": 7,
-             *          "lyric": "[by:虎纹鲨鱼子]\n[00:11.13]\n[00:19.83]向着流星祈愿\n[00:26.19]看，只要双手合十\n"
-             *      },
-             *      "romalrc": {
-             *          "version": 4,
-             *          "lyric": "[by:虎纹鲨鱼子]\n[00:11.13]\n[00:19.83]na ga re ru ho shi wo\n[00:26.19]ta da ka sa ne ru yu bi wo\n"
-             *      },
-             *      "code": 200
-             *  }
-             *
-             * we can use lrc.lyric
-             */
+        function extractLegacyField(rawJson, keyToken) {
+            const idx = rawJson.indexOf(keyToken);
+            if (idx === -1) return "";
+            let sub = rawJson.substring(idx + keyToken.length);
+            const lyricMatch = /"lyric"\s*:\s*"/.exec(sub);
+            if (!lyricMatch) return "";
+            sub = sub.substring(lyricMatch.index + lyricMatch[0].length);
 
-            /*
-             * default display of song title and artist
-             */
-            if (cfg_second_language_wrapping != "disable") {
-                lyric_line.text = tracker.name
-                lyric_second_line.text = tracker.artist
-            } else {
-                lyric_line.text = tracker.name + " - " + tracker.artist
-                lyric_second_line.text = ""
+            let end = -1;
+            for (let i = 0; i < sub.length; i++) {
+                if (sub[i] === '\\') {
+                    i++;
+                } else if (sub[i] === '"') {
+                    end = i;
+                    break;
+                }
             }
+            if (end <= 0) return "";
 
-            /*
-             * clear cache if song id changed
-             */
-            if (tracker.id != id_original_cache) {
-                lyric_original_cache = ""
-                id_original_cache = -1
-                valid_original_cache = false
-            }
-            if (tracker.id != id_translated_cache) {
-                lyric_translated_cache = ""
-                id_translated_cache = -1
-                valid_translated_cache = false
-            }
-            if (tracker.id != id_romaji_cache) {
-                lyric_romaji_cache = ""
-                id_romaji_cache = -1
-                valid_romaji_cache = false
-            }
+            return sub.substring(0, end)
+                .replace(/\\n/g, "\n")
+                .replace(/\\"/g, "\"")
+                .replace(/\\\\/g, "\\");
+        }
 
+        /*************************************************************************
+         *                      Shared Parsing & Rendering                       *
+         *************************************************************************/
+        function parseLrcText(lrcText) {
+            if (!lrcText || typeof lrcText !== "string") return [];
+            const LyricsCtor = (typeof Lyrics === "function") ? Lyrics : Json_lyrics.Lyrics;
+            if (typeof LyricsCtor !== "function") return [];
 
-            /*
-             * get lyrics if not cached
-             */
-            if (
-                !valid_original_cache
-                || (!valid_translated_cache && !tanslate_no_need)
-                || (!valid_romaji_cache && !romaji_no_need)
-            ) {
-                var xhr = new XMLHttpRequest();
-                xhr.open('GET', 'http://127.0.0.1:10754/lyric?id=' + tracker.id)
-                xhr.send()
-                xhr.onreadystatechange = function () {
-                    if (xhr.readyState === 4 || xhr.status === 200) {
-                        var raw_json = xhr.responseText
-
-                        /*
-                         * note:
-                         * For some reasons, JSON.parse will report
-                         * "Syntax Error" while parsing response text.
-                         * so, manually parsing JSON here
-                         */
-                        var lyrics = extract_lyrics(raw_json)
-
-                        puremusic = lyrics.puremusic
-
-                        /* cache original lyric */
-                        if (lyrics.original !== "") {
-                            lyric_original_cache = lyrics.original
-                            id_original_cache = tracker.id
-                            valid_original_cache = true
-
-                            /* reset status whether translation or romaji is need */
-                            tanslate_no_need = false
-                            romaji_no_need = false
-                        }
-
-                        /* cache traslated lyric */
-                        if (lyrics.translated != "") {
-                            lyric_translated_cache = lyrics.translated
-                            id_translated_cache = tracker.id
-                            valid_translated_cache = true
-                        } else if (valid_original_cache) {
-                            /* translation is not neeed */
-                            tanslate_no_need = true
-                        }
-
-                        /* cache romaji */
-                        if (lyrics.romaji != "") {
-                            lyric_romaji_cache = lyrics.romaji
-                            id_romaji_cache = tracker.id
-                            valid_romaji_cache = true
-                        } else if (valid_original_cache) {
-                            /* romaji is not neeed */
-                            romaji_no_need = true
-                        }
+            try {
+                const lyricObj = new LyricsCtor(lrcText);
+                if (!lyricObj || !lyricObj.lyrics_all || !lyricObj.lyrics_all.length) {
+                    return [];
+                }
+                const offsetMs = (typeof lyricObj.timestamp_offset === "number")
+                    ? lyricObj.timestamp_offset * 1000
+                    : 0;
+                const result = [];
+                for (let i = 0; i < lyricObj.lyrics_all.length; i++) {
+                    const entry = lyricObj.lyrics_all[i];
+                    const text = entry && entry.text ? String(entry.text).trim() : "";
+                    if (text.length > 0 && typeof entry.timestamp === "number") {
+                        result.push({
+                            start: entry.timestamp * 1000 - offsetMs,
+                            text: text
+                        });
                     }
                 }
-            }
-
-            /*
-             * select lyric by time if caches are valid
-             */
-            if (valid_original_cache && !puremusic) {
-                /*
-                 * select type of first and second line
-                 */
-                var target_lyrics = ""
-                var target_type = ""
-                var second_lyrics = ""
-                var second_type = ""
-                if (cfg_first_language === "romaji" && valid_romaji_cache) {
-                    target_lyrics = lyric_romaji_cache
-                    target_type = "romaji"
-                } else if (cfg_first_language === "translated" && valid_translated_cache) {
-                    target_lyrics = lyric_translated_cache
-                    target_type = "translated"
-                } else {
-                    target_lyrics = lyric_original_cache
-                    target_type = "original"
-                }
-                if (cfg_second_language === "romaji" && valid_romaji_cache) {
-                    second_lyrics = lyric_romaji_cache
-                    second_type = "romaji"
-                } else if (cfg_second_language === "translated" && valid_translated_cache) {
-                    second_lyrics = lyric_translated_cache
-                    second_type = "translated"
-                } else if (cfg_second_language === "original") {
-                    second_lyrics = lyric_original_cache
-                    second_type = "original"
-                } else {
-                    second_type = target_type
-                }
-
-                /*
-                 * get lyric for first line
-                 */
-                var line = get_lyric_by_time(target_lyrics, tracker.progress)
-                if (line === "" || line === null || line === undefined) {
-                    switch (target_type) {
-                        case "original":
-                            valid_original_cache = false
-                            return
-                        case "translated":
-                            valid_translated_cache = false
-                            return
-                        case "romaji":
-                            valid_romaji_cache = false
-                            return
-                    }
-                }
-                if (line != intro) {
-                    lyric_line.text = line
-                    lyric_second_line.text = ""
-                } else {
-                    /* song intro(前奏部分), no change */
-                }
-
-                /*
-                 * get lyric for first line
-                 */
-                if (cfg_second_language != "disable" && second_type != target_type) {
-                    var second_lyric = get_lyric_by_time(second_lyrics, tracker.progress)
-                    if (second_lyric === "" || second_lyric === null || second_lyric === undefined) {
-                        switch (second_type) {
-                            case "original":
-                                valid_original_cache = false
-                                return
-                            case "translated":
-                                valid_translated_cache = false
-                                return
-                            case "romaji":
-                                valid_romaji_cache = false
-                                return
-                        }
-                    }
-                    if (cfg_second_language_wrapping != "disable") {
-                        if (second_lyric != intro) {
-                            lyric_second_line.text = second_lyric
-                        } else {
-                            /* song intro(前奏部分), no change */
-                        }
-                    } else  {
-                        if (second_lyric != intro) {
-                            lyric_line.text = lyric_line.text + " " + second_lyric
-                        } else {
-                            /* song intro(前奏部分), no change */
-                        }
-                    }
-                } else {
-                    lyric_second_line.text = "";
-                }
+                result.sort(function (a, b) { return a.start - b.start; });
+                return result;
+            } catch (e) {
+                return [];
             }
         }
 
-        /**
-         * \name        extract_lyrics
-         * \brief       return structure of extracted lyrics 
-         */
-        function extract_lyrics(raw_json) {
-            var pure = false
-            if (raw_json.indexOf("\"pureMusic\":") != -1) {
-                begin = raw_json.indexOf("\"pureMusic\":") + 12
-                var puremusic_str = raw_json.substring(begin, begin + 4)
-                if (puremusic_str == "true") {
-                    pure = true
-                } else {
-                    pure = false
+        function parseV3LyricsSnapshot(snapshot) {
+            let original = [];
+            let translated = [];
+
+            if (!snapshot || !snapshot.lyrics) {
+                return { original: original, translated: translated };
+            }
+
+            const lyr = snapshot.lyrics;
+
+            if (Array.isArray(lyr.lines) && lyr.lines.length > 0) {
+                for (let i = 0; i < lyr.lines.length; i++) {
+                    const item = lyr.lines[i];
+                    if (!item || typeof item.start !== "number") continue;
+
+                    let origText = item.text ? String(item.text).trim() : "";
+                    if (origText.length === 0 && Array.isArray(item.words) && item.words.length > 0) {
+                        const wordParts = [];
+                        for (let w = 0; w < item.words.length; w++) {
+                            if (item.words[w] && item.words[w].text) {
+                                wordParts.push(String(item.words[w].text));
+                            }
+                        }
+                        origText = wordParts.join("").trim();
+                    }
+                    if (origText.length > 0) {
+                        original.push({ start: item.start, text: origText });
+                    }
+
+                    const transText = item.translation ? String(item.translation).trim() : "";
+                    if (transText.length > 0) {
+                        translated.push({ start: item.start, text: transText });
+                    }
                 }
-            } else {
-                pure = false
+                original.sort(function (a, b) { return a.start - b.start; });
+                translated.sort(function (a, b) { return a.start - b.start; });
             }
-            return {
-                original: extract_translated_lyrics(raw_json, "original"),
-                translated: extract_translated_lyrics(raw_json, "translated"),
-                romaji: extract_translated_lyrics(raw_json, "romaji"),
-                puremusic: pure
+
+            if (original.length === 0 && lyr.lrc) {
+                original = parseLrcText(lyr.lrc);
             }
+            if (translated.length === 0 && lyr.translation) {
+                translated = parseLrcText(lyr.translation);
+            }
+
+            return { original: original, translated: translated };
         }
 
-        /**
-         * \name        extract_translated_lyrics
-         * \brief       extract lyric by manual parsing
-         */
-        function extract_translated_lyrics(raw_json, type) {
-            /* get .lrc*/
-            var begin = 0
-            if (type === "romaji") {
-                if (raw_json.indexOf("\"romalrc\":") != -1)
-                    begin = raw_json.indexOf("\"romalrc\":") + 10
-                else
-                    return ""
-            } else if (type === "translated") {
-                if (raw_json.indexOf("\"tlyric\":") != -1)
-                    begin = raw_json.indexOf("\"tlyric\":") + 9
-                else
-                    return ""
-            } else {
-                begin = raw_json.indexOf("\"lrc\":") + 6
+        function findLineAt(lines, timeMs) {
+            if (!lines || lines.length === 0) return "";
+            if (timeMs < lines[0].start) return introSentinel;
+
+            let lo = 0;
+            let hi = lines.length - 1;
+            let ans = 0;
+            while (lo <= hi) {
+                const mid = (lo + hi) >> 1;
+                if (lines[mid].start <= timeMs) {
+                    ans = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
             }
-            raw_json = raw_json.substring(begin)
+            return lines[ans].text;
+        }
 
-            /* get .lrc.lyric */
-            begin = raw_json.indexOf("\"lyric\":") + 9
-            raw_json = raw_json.substring(begin)
-            begin = 0
+        function getEstimatedPositionMs(state, nowMs) {
+            const basePos = (typeof state.position === "number") ? state.position : 0;
+            if (!state.playing) {
+                return basePos;
+            }
+            const updatedAt = (typeof state.updatedAt === "number") ? state.updatedAt : nowMs;
+            const elapsed = Math.max(0, nowMs - updatedAt);
+            return basePos + elapsed;
+        }
 
-            /* get right " */
-            var end = begin
-            for (var i = 0; i < raw_json.length; i++) {
-                if (raw_json[i] == '\\' || raw_json[i] == '\"') {
-                    if (raw_json[i] == '\\') {
-                        i = i + 1
+        function renderLyrics() {
+            if (!currentState || !currentState.track) {
+                setDisplay("", "");
+                return;
+            }
+
+            const nowMs = Date.now();
+            const updatedAt = (typeof currentState.updatedAt === "number") ? currentState.updatedAt : nowMs;
+            const hasWrittenAt = (typeof currentState.writtenAt === "number");
+            const lastFreshAt = hasWrittenAt ? currentState.writtenAt : updatedAt;
+            const staleThresholdMs = (typeof currentState.heartbeatMs === "number" && currentState.heartbeatMs > 0)
+                ? Math.max(15000, currentState.heartbeatMs * 3)
+                : stateStaleMs;
+            const estimatedMs = getEstimatedPositionMs(currentState, nowMs);
+            const durationMs = (typeof currentState.duration === "number" && currentState.duration > 0)
+                ? currentState.duration
+                : ((currentState.track && typeof currentState.track.duration === "number") ? currentState.track.duration : 0);
+
+            // v3 mode: detect stale playback state when YesPlayMusic exits (playing or paused).
+            if (!isLegacyMode) {
+                if ((hasWrittenAt || currentState.playing) && (nowMs - lastFreshAt) > staleThresholdMs) {
+                    setDisplay("", "");
+                    return;
+                }
+                if (currentState.playing && durationMs > 0 && estimatedMs > (durationMs + durationGraceMs)) {
+                    setDisplay("", "");
+                    return;
+                }
+            }
+
+            const trackName = currentState.track.name || "";
+            const artistName = formatArtists(currentState.track);
+            const wrapSecond = root.cfg_second_language_wrapping !== "disable";
+
+            const fallbackFirst = wrapSecond
+                ? trackName
+                : (artistName ? (trackName + " - " + artistName) : trackName);
+            const fallbackSecond = wrapSecond ? artistName : "";
+
+            const hasOriginal = originalLines.length > 0;
+            const hasTranslated = translatedLines.length > 0;
+            const hasRomaji = romajiLines.length > 0;
+
+            if (puremusic || (!hasOriginal && !hasTranslated && !hasRomaji)) {
+                setDisplay(fallbackFirst, fallbackSecond);
+                return;
+            }
+
+            let firstType = "";
+            let firstSource = null;
+            if (root.cfg_first_language === "romaji" && hasRomaji) {
+                firstType = "romaji";
+                firstSource = romajiLines;
+            } else if (root.cfg_first_language === "translated" && hasTranslated) {
+                firstType = "translated";
+                firstSource = translatedLines;
+            } else if (hasOriginal) {
+                firstType = "original";
+                firstSource = originalLines;
+            } else if (hasTranslated) {
+                firstType = "translated";
+                firstSource = translatedLines;
+            } else {
+                firstType = "romaji";
+                firstSource = romajiLines;
+            }
+
+            let secondSource = null;
+            if (root.cfg_second_language === "romaji" && hasRomaji && firstType !== "romaji") {
+                secondSource = romajiLines;
+            } else if (root.cfg_second_language === "translated" && hasTranslated && firstType !== "translated") {
+                secondSource = translatedLines;
+            } else if (root.cfg_second_language === "original" && hasOriginal && firstType !== "original") {
+                secondSource = originalLines;
+            }
+
+            const realTimeMs = estimatedMs + root.config_time_offset;
+            const firstLine = findLineAt(firstSource, realTimeMs);
+
+            if (!firstLine || firstLine === introSentinel) {
+                setDisplay(fallbackFirst, fallbackSecond);
+                return;
+            }
+
+            let outFirst = firstLine;
+            let outSecond = "";
+
+            if (secondSource) {
+                const secondLine = findLineAt(secondSource, realTimeMs);
+                if (secondLine && secondLine !== introSentinel) {
+                    if (wrapSecond) {
+                        outSecond = secondLine;
                     } else {
-                        end = i
-                        break
+                        outFirst = outFirst + " " + secondLine;
                     }
                 }
             }
-            raw_json = raw_json.substring(begin, end)
 
-            if (!(raw_json == undefined || raw_json == null || raw_json == '')) {
-                // replace escape character
-                var replace = raw_json.replace(/\\n/g, '\n')
-                replace = replace.replace(/\\\"/g, "\"")
-                replace = replace.replace(/\\\\/g, "\\")
-                return replace
-            } else {
-                return ""
-            }
-        }
-
-        /**
-         * \name        get_id_progress
-         * \brief       get song id and progress
-         */
-        function get_id_progress(ypm_res) {
-            /*
-             *  the response of api http://127.0.0.1:27232/player
-             *
-             *  {
-             *      "currentTrack": {
-             *      "name": "broKen NIGHT",
-             *      "id": 476081900,
-             *      "pst": 0,
-             *      "t": 0,
-             *      "ar": [{
-             *          "id": 16152,
-             *          "name": "Aimer",
-             *          "tns": [],
-             *          "alias": []
-             *      }],
-             *      "alia": ["PS Vitaゲーム「Fate/hollow ataraxia」OPテーマ"],
-             *      "pop": 40,
-             *      ......
-             *      "progress":61.662793
-             *  }
-             *
-             *  all we need is "currentTrack"."id" and "progress"
-             */
-
-            if (!(ypm_res == undefined || ypm_res == null || ypm_res == '')) {
-                var obj = JSON.parse(ypm_res);
-                const names = obj.currentTrack.ar.map(artist => artist.name).join('/');
-                return {id: obj.currentTrack.id, progress: obj.progress, name: obj.currentTrack.name, artist: names};
-            } else {
-                return {id: -1, progress: 0};
-            }
+            setDisplay(outFirst, outSecond);
         }
     }
 }
