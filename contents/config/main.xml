@@ -44,6 +44,16 @@
       <default>Left</default>
     </entry>
 
+    <entry name="api_mode" type="string">
+      <label>YesPlayMusic API mode (v3 or legacy)</label>
+      <default>v3</default>
+    </entry>
+
+    <entry name="data_dir" type="string">
+      <label>YesPlayMusic bridge plugin files directory (leave empty for default)</label>
+      <default></default>
+    </entry>
+
   </group>
 
 </kcfg>

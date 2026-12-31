@@ -31,7 +31,7 @@
 
         /* Initialization */
         for (var i = 0; i < this.ID_TAGS.length; i++) {
-            this.ID_TAGS[i].re = new RegExp('\\[' + this.ID_TAGS[i].id + ':(.*)\\]$', 'g');
+            this.ID_TAGS[i].re = new RegExp('\\[' + this.ID_TAGS[i].id + ':(.*)\\]$');
         }
         if (text_lrc) {
             this.load(text_lrc);
@@ -77,7 +77,7 @@
                 //Parse lyric
                 var timestamp_all = Array();
                 while (true) {
-                    var match = /^(\[\d+:\d+(.\d+)?\])(.*)/g.exec(line);
+                    var match = /^(\[\d+:\d+(\.\d+)?\])(.*)/.exec(line);
                     if (match) {
                         timestamp_all.push(match[1]);
                         line = match[match.length - 1].replace(/(^\s*)|(\s*$)/g, '');
@@ -86,7 +86,7 @@
                     }
                 }
                 for (var j = 0; j < timestamp_all.length; j++) {
-                    var ts_match = /^\[(\d{1,2}):(\d|[0-5]\d)(\.(\d+))?\]$/g.exec(timestamp_all[j]);
+                    var ts_match = /^\[(\d{1,3}):(\d|[0-5]\d)(\.(\d+))?\]$/.exec(timestamp_all[j]);
                     if (ts_match && (line != "")) {
                         this.lyrics_all.push({
                             timestamp: Number(ts_match[1]) * 60 + Number(ts_match[2]) + (ts_match[4] ? Number('0.' + ts_match[4]) : 0),
@@ -97,15 +97,15 @@
             }
 
             this.lyrics_all.sort(function (a, b) {
-                return (a.timestamp > b.timestamp ? 1 : -1);
+                return a.timestamp - b.timestamp;
             });
+            this.length = this.lyrics_all.length;
             if (!this.lyrics_all.length) {
                 this.lyrics_all = undefined;
             }
             if (this.isEmpty(this.meta_info)) {
                 this.meta_info = undefined;
             }
-            this.length = this.lyrics_all.length
             return (this.lyrics_all !== undefined || this.meta_info !== undefined) ? true : false;
         },
         getLyrics: function () {
