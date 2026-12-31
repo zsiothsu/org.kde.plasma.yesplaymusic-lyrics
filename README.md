@@ -23,7 +23,7 @@ cp -r org.kde.plasma.yesplaymusic-lyrics ~/.local/share/plasma/plasmoids/org.kde
 打开 YesPlayMusic → **设置 → 插件 → 安装插件**，任选一种方式并确保插件已启用：
 
 - **方式一（推荐）**：点击**从本地文件夹安装…**，选择上一步克隆的项目目录（或其中的 `ypm-plugin` 目录）。
-- **方式二**：粘贴 `https://github.com/zsiothsu/org.kde.plasma.yesplaymusic-lyrics/tree/master/ypm-plugin` 一键安装。
+- **方式二**：粘贴 `github.com/zsiothsu/org.kde.plasma.yesplaymusic-lyrics` 一键安装。
 
 > 默认自动检测 3.2+ Go 版（`~/.config/YesPlayMusic-go/...`）和 3.1 Flutter 版（`~/.local/share/YesPlayMusic/...`）数据目录；Flatpak 或自定义路径可在小组件设置中填写 `Bridge data dir`。  
 
